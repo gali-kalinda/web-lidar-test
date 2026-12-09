@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>网页雷达拍照测试</title>
+<meta name="claude:search" content="A phone test page that estimates depth from one room photo with an in-browser AI model. You take or pick a photo; it colours floor, walls, ceiling and furniture over it and shows distances where you tap. Dark, camera-viewfinder look, like a LiDAR scanning app.">
+<style>
+/* VOICE: a measuring tool, plain and exact
+   IDEA: a scanner's viewfinder: the photo with the scan painted on it
+   PICTURE: the photo itself, classes overlaid, the tapped point with its distance
+   COLOUR and TYPE: near-black ground, scan blue, wall amber, ceiling violet, furniture green; system sans
+   LAYOUT: one column: photo, then buttons, settings, readout */
+:root{color-scheme:dark;--bg:#0f1115;--ink:#e9eaee;--dim:#9aa0ab;--blue:#5cb2d1;--line:#262a33}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:14px 14px 40px}
+h1{font-size:22px;line-height:1.2;margin:4px 0 6px}
+p{margin:6px 0;color:var(--dim)}
+.view{position:relative;background:#000;border-radius:12px;overflow:hidden;min-height:220px;display:grid;place-items:center;margin:12px 0}
+.view canvas{display:block;width:100%;height:auto}
+.view .empty{color:var(--dim);padding:40px 20px;text-align:center}
+#badge{position:absolute;left:10px;top:10px;padding:6px 10px;border-radius:8px;background:#000a;font-weight:700;font-size:18px;display:none}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button,.pick{font:inherit;font-weight:600;min-height:44px;padding:10px 16px;border:0;border-radius:10px;background:var(--blue);color:#05202b;cursor:pointer;display:inline-flex;align-items:center}
+button.alt{background:#232731;color:var(--ink)}
+button:focus-visible,.pick:focus-within{outline:2px solid #fff;outline-offset:2px}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;color:var(--dim)}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+label.s{display:grid;grid-template-columns:7em minmax(0,1fr) 4.5em;align-items:center;gap:10px;margin:8px 0;font-size:15px}
+label.s b{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:28px}
+#out{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:14px}
+#out div{display:flex;justify-content:space-between;gap:12px;padding:3px 0}
+#out span:last-child{font-variant-numeric:tabular-nums;white-space:nowrap}
+#status{font-size:14px;color:var(--dim);min-height:1.5em}
+small{color:var(--dim)}
+</style></head><body><main>
+<p><a href="./" style="color:#5cb2d1">← 返回</a></p><h1>网页雷达拍照测试</h1>
+<p>拍一张房间照片，AI 在手机浏览器里估出深度，标出地板、墙、天花板和家具。点照片任意位置看那一点离手机多远。</p>
+<div class="view" id="view"><div class="empty" id="empty">还没有照片。<br>竖着拿手机、站着拍，画面里带上一些地板。</div><canvas id="cv" hidden></canvas><div id="badge"></div></div>
+<div class="row">
+  <label class="pick">拍照 / 选照片<input id="file" type="file" accept="image/*" capture="environment"></label>
+  <button class="alt" id="sample">用示例照片</button>
+</div>
+<div class="key"><span><i style="background:#5cb2d1"></i>地板</span><span><i style="background:#ffc857"></i>墙</span><span><i style="background:#b478ff"></i>天花板</span><span><i style="background:#78dc78"></i>家具</span></div>
+<div id="status">第一次运行会下载约 45 MB 的模型和运行库。</div>
+<label class="s">拍照时手机高度 <input id="h" type="range" min="0.8" max="2" step="0.05" value="1.4"><b id="hv">1.40 m</b></label>
+<label class="s">手机俯仰角 <input id="pitch" type="range" min="-75" max="15" step="1" value="-20"><b id="pv">自动</b></label>
+<label class="s">镜头视角（长边） <input id="fov" type="range" min="50" max="85" step="1" value="66"><b id="fovv">66°</b></label>
+<div class="row"><button class="alt" id="again">用这些设置重算</button></div>
+<div id="out"></div>
+<small>俯仰角默认从照片里自动估算（让地板最平整的那个角度）；不准时拖动滑块手动改，再点“重算”。</small>
+</main>
+<script type="module">
+{
+const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.js');
+const THREE = await import('https://cdn.jsdelivr.net/npm/three@0.173.0/build/three.module.js');
+const {rays, sampler, fitScale, reconstruct, COLOR, CLASS} = await import('./recon.js');
+const {pipeline, env, RawImage} = T;
+env.allowRemoteModels = true; env.allowLocalModels = false;
+env.backends.onnx.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/';
+const MODEL = 'onnx-community/depth-anything-v2-small';
+// Hugging Face, or its mirror hf-mirror.com where huggingface.co does not open (checked with a quick request).
+async function pickHost(choice) {
+  if (choice !== 'auto') return choice;
+  for (const h of ['https://huggingface.co/', 'https://hf-mirror.com/']) {
+    try { const c = new AbortController(), t = setTimeout(() => c.abort(), 5000);
+      const r = await fetch(h + 'onnx-community/depth-anything-v2-small/resolve/main/config.json', {signal: c.signal}); clearTimeout(t);
+      if (r.ok) return h; } catch {}
+  }
+  return 'https://hf-mirror.com/';
+}
+
+
+const $ = id => document.getElementById(id);
+const cv = $('cv'), g = cv.getContext('2d'), status = t => { $('status').textContent = t; };
+let pitchAuto = true;
+$('h').oninput = () => { $('hv').textContent = (+$('h').value).toFixed(2) + ' m'; };
+$('fov').oninput = () => { $('fovv').textContent = $('fov').value + '°'; };
+$('pitch').oninput = () => { pitchAuto = false; $('pv').textContent = $('pitch').value + '°'; };
+
+const STEP = 6;
+let model = null, device = '';
+async function getModel() {
+  if (model) return model;
+  device = navigator.gpu ? 'webgpu' : 'wasm';
+  status('连接模型服务器…');
+  env.remoteHost = await pickHost('auto');
+  const t = performance.now();
+  try {
+    model = await pipeline('depth-estimation', MODEL, {device, dtype: 'q4f16', progress_callback: p => {
+      if (p.status === 'progress' && p.total) status(`下载模型和运行库：${Math.round(p.loaded / 1e6)} / ${Math.round(p.total / 1e6)} MB`); }});
+  } catch (e) {
+    if (device !== 'webgpu') throw e;
+    device = 'wasm'; status('WebGPU 用不了，改用 WASM（慢一些）…');
+    model = await pipeline('depth-estimation', MODEL, {device, dtype: 'q4f16'});
+  }
+  status(`模型已就绪（${device === 'webgpu' ? 'WebGPU' : 'WASM'}，${((performance.now() - t) / 1000).toFixed(1)} s）`);
+  return model;
+}
+
+function camera(W, H, pitch) {
+  const longFov = +$('fov').value, half = THREE.MathUtils.degToRad(longFov / 2);
+  // the slider is the field of view along the photo's long side; three.js wants the vertical one
+  const vfov = H >= W ? longFov : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(half) * H / W));
+  const cam = new THREE.PerspectiveCamera(vfov, W / H, .05, 30);
+  cam.position.set(0, +$('h').value, 0);
+  cam.rotation.order = 'YXZ'; cam.rotation.set(THREE.MathUtils.degToRad(pitch), 0, 0);
+  cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+  return cam;
+}
+// The pitch the photo was taken at. Rooms are made of level and upright surfaces (floor, walls,
+// ceiling, the tops and sides of furniture): at the right pitch the most surface normals come out
+// straight up or straight sideways; a wrong pitch tilts them all.
+function guessPitch(disp, W, H) {
+  const step = STEP * 2;
+  const score = p => {
+    const cam = camera(W, H, p), s = rays(cam, W, H, step); for (const x of s) x.disp = disp(x.u / W, x.v / H);
+    const f = fitScale(s, cam, 0); if (!f) return 0;
+    const rec = reconstruct(s, cam, f, 0, W, H, step);
+    let square = 0, all = 0;
+    for (const n of rec.normals) if (n) { all++; const y = Math.abs(n.y); if (y > .95 || y < .1) square++; }
+    return all > 30 ? square / all : 0;
+  };
+  let best = -20, bestS = -1;
+  for (let p = -70; p <= 10; p += 4) { const v = score(p); if (v > bestS) { bestS = v; best = p; } }
+  for (let p = best - 3; p <= best + 3; p += 1) { const v = score(p); if (v > bestS) { bestS = v; best = p; } }
+  return best;
+}
+
+let frame = null, last = null;
+async function run() {
+  if (!frame) return;
+  const W = frame.width, H = frame.height;
+  await getModel();
+  status('估算深度中…');
+  const t0 = performance.now();
+  const res = await model(RawImage.fromCanvas(frame));
+  const ms = performance.now() - t0;
+  const disp = sampler(res.predicted_depth);
+  const pitch = pitchAuto ? guessPitch(disp, W, H) : +$('pitch').value;
+  if (pitchAuto) { $('pitch').value = pitch; $('pv').textContent = `${pitch}°（自动）`; }
+  const cam = camera(W, H, pitch), samples = rays(cam, W, H, STEP);
+  for (const s of samples) s.disp = disp(s.u / W, s.v / H);
+  const scale = fitScale(samples, cam, 0);
+  if (!scale) { draw(null); status('照片里地板太少，换一张带地板的照片，或手动调俯仰角。'); return; }
+  const rec = reconstruct(samples, cam, scale, 0, W, H, STEP, {floorTol: .08});
+  last = {rec, cam, W, H};
+  draw(rec);
+  const n = rec.cls.length, pct = c => Math.round(rec.cls.filter(x => x === c).length / n * 100) + '%';
+  const rows = [
+    ['深度估算用时', `${ms.toFixed(0)} ms（${device === 'webgpu' ? 'WebGPU' : 'WASM'}）`],
+    ['手机俯仰角', `${pitch}°${pitchAuto ? '（从照片估算）' : '（手动）'}`],
+    ['识别出的墙', `${rec.walls.length} 面`],
+    ['天花板高度', rec.ceilingY != null ? `${rec.ceilingY.toFixed(2)} m` : '画面里没有'],
+    ['地板 / 墙 / 家具 占画面', `${pct(CLASS.floor)} / ${pct(CLASS.wall)} / ${pct(CLASS.furniture)}`],
+  ];
+  $('out').replaceChildren(...rows.map(([a, b]) => { const d = document.createElement('div'); const x = document.createElement('span'), y = document.createElement('span'); x.textContent = a; y.textContent = b; d.append(x, y); return d; }));
+  status('点照片任意位置，看那一点离手机多远。');
+  measureAt(W / 2, H / 2);
+}
+function draw(rec, mark) {
+  cv.width = frame.width; cv.height = frame.height; g.drawImage(frame, 0, 0);
+  if (rec) rec.cls.forEach((c, k) => { if (!c) return; const [r, gg, b] = COLOR[c]; g.fillStyle = `rgba(${r},${gg},${b},.42)`; g.fillRect((k % rec.gw) * STEP, (k / rec.gw | 0) * STEP, STEP, STEP); });
+  if (mark) { g.strokeStyle = '#fff'; g.lineWidth = 2.5; g.beginPath(); g.arc(mark.x, mark.y, 11, 0, 7); g.stroke(); g.fillStyle = '#fff'; g.fillRect(mark.x - 1, mark.y - 1, 3, 3); }
+}
+function measureAt(x, y) {
+  if (!last) return;
+  const {rec, cam} = last, i = Math.min(rec.gw - 2, Math.max(1, Math.floor(x / STEP))), j = Math.min(rec.gh - 2, Math.max(1, Math.floor(y / STEP)));
+  const ds = [];
+  for (let b = j - 1; b <= j + 1; b++) for (let a = i - 1; a <= i + 1; a++) { const p = rec.pts[b * rec.gw + a]; if (p) ds.push(p.distanceTo(cam.position)); }
+  ds.sort((p, q) => p - q);
+  const names = ['', '地板', '墙', '天花板', '家具'], what = names[rec.cls[j * rec.gw + i]] || '';
+  draw(rec, {x, y});
+  const b = $('badge'); b.style.display = 'block';
+  b.textContent = ds.length ? `${what ? what + ' · ' : ''}${ds[ds.length >> 1].toFixed(2)} m` : '这里测不到';
+}
+cv.addEventListener('click', e => { const r = cv.getBoundingClientRect(); measureAt((e.clientX - r.left) / r.width * cv.width, (e.clientY - r.top) / r.height * cv.height); });
+
+async function useImage(src) {
+  const long = 480, s = Math.min(1, long / Math.max(src.width, src.height));
+  frame = document.createElement('canvas'); frame.width = Math.round(src.width * s); frame.height = Math.round(src.height * s);
+  frame.getContext('2d').drawImage(src, 0, 0, frame.width, frame.height);
+  $('empty').hidden = true; cv.hidden = false; $('badge').style.display = 'none'; draw(null);
+  pitchAuto = true; $('pv').textContent = '自动';
+  try { await run(); } catch (e) { status('出错：' + (e.message || e)); }
+}
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  try { await useImage(await createImageBitmap(f, {imageOrientation: 'from-image'})); } catch (e) { status('读不了这张照片：' + (e.message || e)); }
+};
+$('sample').onclick = async () => { const im = new Image(); im.src = './img/classic.jpg'; await im.decode(); $('h').value = 1.9; $('h').oninput(); useImage(im); };
+$('again').onclick = () => run().catch(e => status('出错：' + (e.message || e)));
+status(navigator.gpu ? '这台设备支持 WebGPU。第一次运行会下载约 45 MB。' : '这台设备不支持 WebGPU，会用较慢的 WASM。第一次运行会下载约 45 MB。');
+}
+</script></body></html>
