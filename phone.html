@@ -22,14 +22,14 @@
 <div class="panel">
   <div id="intro">
     <p><a href="./" style="color:#5cb2d1">← 返回</a></p><p><b>网页雷达测试</b>：用手机浏览器里的 AI 估深度，把画面分成墙、地板、天花板、家具，并测出准星处的距离。不用装 App。</p>
-    <p>竖着拿手机，不要左右歪。第一次会下载约 45 MB 的模型和运行库（从 jsDelivr 和 Hugging Face，打不开会自动换国内镜像）。</p>
+    <p>竖着拿手机，不要左右歪。第一次会下载约 45 MB 的模型和运行库（依次尝试 jsDelivr、GitHub Pages、Hugging Face）。</p>
   </div>
   <button id="go">开始（摄像头）</button><button id="bench" class="alt">只测速度（房间照片）</button>
   <div class="key"><span><i style="background:#5cb2d1"></i>地板</span><span><i style="background:#ffc857"></i>墙</span><span><i style="background:#b478ff"></i>天花板</span><span><i style="background:#78dc78"></i>家具</span></div>
   <label>手机离地高度 <input id="h" type="range" min="0.8" max="2" step="0.05" value="1.4"><b id="hv">1.40 m</b></label>
   <label>镜头视角 <input id="fov" type="range" min="50" max="85" step="1" value="66"><b id="fovv">66°</b></label>
   <label>模型 <select id="dtype"><option value="q4f16">小（19 MB）</option><option value="fp16">标准（50 MB）</option></select></label>
-  <label>模型来源 <select id="host"><option value="auto">自动</option><option value="https://huggingface.co/">Hugging Face</option><option value="https://hf-mirror.com/">国内镜像 hf-mirror.com</option></select></label>
+  <label>模型来源 <select id="host"><option value="auto">自动</option><option value="jsdelivr">jsDelivr（国内快，仅小模型）</option><option value="pages">GitHub Pages</option><option value="hf">Hugging Face</option></select></label>
   <div id="log"></div>
 </div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.173.0/build/three.module.js"}}</script>

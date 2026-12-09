@@ -2,25 +2,9 @@
 // phone height, the floor as the reference) -> floor / wall / ceiling / furniture over the camera picture,
 // and the distance at the crosshair.
 import * as THREE from 'three';
-import {pipeline, env, RawImage} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.js';
+import {RawImage} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.js';
 import {rays, sampler, fitScale, reconstruct, COLOR} from './recon.js';
-
-// The model and the runtime come from public CDNs (the page's own link is slow): Hugging Face, or its
-// mirror hf-mirror.com where huggingface.co does not open.
-env.allowRemoteModels = true; env.allowLocalModels = false;
-env.backends.onnx.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/';
-const MODEL = 'onnx-community/depth-anything-v2-small';
-// Hugging Face, or its mirror hf-mirror.com where huggingface.co does not open (checked with a quick request).
-async function pickHost(choice) {
-  if (choice !== 'auto') return choice;
-  for (const h of ['https://huggingface.co/', 'https://hf-mirror.com/']) {
-    try { const c = new AbortController(), t = setTimeout(() => c.abort(), 5000);
-      const r = await fetch(h + 'onnx-community/depth-anything-v2-small/resolve/main/config.json', {signal: c.signal}); clearTimeout(t);
-      if (r.ok) return h; } catch {}
-  }
-  return 'https://hf-mirror.com/';
-}
-
+import {loadDepth} from './loader.js';
 
 const $ = id => document.getElementById(id);
 const logEl = $('log'), big = $('big'), out = $('out'), og = out.getContext('2d');
@@ -30,18 +14,19 @@ for (const [id, unit, f] of [['h', ' m', v => (+v).toFixed(2)], ['fov', '°', v 
 const STEP = 6;
 let model = null, modelKey = '';
 async function loadModel() {
-  const dtype = $('dtype').value, device = navigator.gpu ? 'webgpu' : 'wasm';
-  big.textContent = '连接模型服务器…';
-  const host = await pickHost($('host').value);
-  if (model && modelKey === dtype + device + host) return model;
-  env.remoteHost = host;
-  big.textContent = '下载模型中…';
-  const t = performance.now();
-  model = await pipeline('depth-estimation', MODEL, {device, dtype,
-    progress_callback: p => { if (p.status === 'progress' && p.total) big.textContent = `下载模型 ${Math.round(p.loaded / 1e6)}/${Math.round(p.total / 1e6)} MB`; }});
-  modelKey = dtype + device + host;
-  log(`模型来源 ${host}`);
-  log(`模型 ${dtype} 在 ${device} 上，加载 ${((performance.now() - t) / 1000).toFixed(1)} s${device === 'wasm' ? '（这台手机没有 WebGPU，会很慢）' : ''}`);
+  const dtype = $('dtype').value, choice = $('host').value;
+  let device = navigator.gpu ? 'webgpu' : 'wasm';
+  if (model && modelKey === dtype + choice) return model;
+  const t = performance.now(), report = text => { big.textContent = text; log(text); };
+  let got;
+  try { got = await loadDepth({dtype, device, choice, report}); }
+  catch (e) {
+    if (device !== 'webgpu' || !/gpu/i.test(e.message)) throw e;
+    device = 'wasm'; report('WebGPU 跑不了这个模型，改用 WASM（慢）…');
+    got = await loadDepth({dtype, device, choice, report});
+  }
+  model = got.model; modelKey = dtype + choice;
+  log(`模型 ${dtype} 来自 ${got.source}，在 ${device} 上，加载 ${((performance.now() - t) / 1000).toFixed(1)} s${device === 'wasm' ? '（没有 WebGPU，会很慢）' : ''}`);
   big.textContent = '';
   return model;
 }

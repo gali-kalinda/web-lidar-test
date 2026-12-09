@@ -56,21 +56,8 @@ small{color:var(--dim)}
 const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.js');
 const THREE = await import('https://cdn.jsdelivr.net/npm/three@0.173.0/build/three.module.js');
 const {rays, sampler, fitScale, reconstruct, COLOR, CLASS} = await import('./recon.js');
-const {pipeline, env, RawImage} = T;
-env.allowRemoteModels = true; env.allowLocalModels = false;
-env.backends.onnx.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/';
-const MODEL = 'onnx-community/depth-anything-v2-small';
-// Hugging Face, or its mirror hf-mirror.com where huggingface.co does not open (checked with a quick request).
-async function pickHost(choice) {
-  if (choice !== 'auto') return choice;
-  for (const h of ['https://huggingface.co/', 'https://hf-mirror.com/']) {
-    try { const c = new AbortController(), t = setTimeout(() => c.abort(), 5000);
-      const r = await fetch(h + 'onnx-community/depth-anything-v2-small/resolve/main/config.json', {signal: c.signal}); clearTimeout(t);
-      if (r.ok) return h; } catch {}
-  }
-  return 'https://hf-mirror.com/';
-}
-
+const {RawImage} = T;
+const {loadDepth} = await import('./loader.js');
 
 const $ = id => document.getElementById(id);
 const cv = $('cv'), g = cv.getContext('2d'), status = t => { $('status').textContent = t; };
@@ -80,34 +67,21 @@ $('fov').oninput = () => { $('fovv').textContent = $('fov').value + '°'; };
 $('pitch').oninput = () => { pitchAuto = false; $('pv').textContent = $('pitch').value + '°'; };
 
 const STEP = 6;
-let model = null, device = '';
+let model = null, device = '', source = '';
 async function getModel() {
   if (model) return model;
   device = navigator.gpu ? 'webgpu' : 'wasm';
-  status('连接模型服务器…');
-  env.remoteHost = await pickHost('auto');
   const t = performance.now();
-  try {
-    model = await pipeline('depth-estimation', MODEL, {device, dtype: 'q4f16', progress_callback: p => {
-      if (p.status === 'progress' && p.total) status(`下载模型和运行库：${Math.round(p.loaded / 1e6)} / ${Math.round(p.total / 1e6)} MB`); }});
-  } catch (e) {
-    if (device !== 'webgpu') throw e;
-    device = 'wasm'; status('WebGPU 用不了，改用 WASM（慢一些）…');
-    model = await pipeline('depth-estimation', MODEL, {device, dtype: 'q4f16'});
+  let got;
+  try { got = await loadDepth({dtype: 'q4f16', device, report: status}); }
+  catch (e) {
+    if (device !== 'webgpu' || !/gpu/i.test(e.message)) throw e;
+    device = 'wasm'; status('WebGPU 跑不了这个模型，改用 WASM（慢一些）…');
+    got = await loadDepth({dtype: 'q4f16', device, report: status});
   }
-  status(`模型已就绪（${device === 'webgpu' ? 'WebGPU' : 'WASM'}，${((performance.now() - t) / 1000).toFixed(1)} s）`);
+  model = got.model; source = got.source;
+  status(`模型已就绪（来自 ${source}，${device === 'webgpu' ? 'WebGPU' : 'WASM'}，${((performance.now() - t) / 1000).toFixed(1)} s）`);
   return model;
-}
-
-function camera(W, H, pitch) {
-  const longFov = +$('fov').value, half = THREE.MathUtils.degToRad(longFov / 2);
-  // the slider is the field of view along the photo's long side; three.js wants the vertical one
-  const vfov = H >= W ? longFov : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(half) * H / W));
-  const cam = new THREE.PerspectiveCamera(vfov, W / H, .05, 30);
-  cam.position.set(0, +$('h').value, 0);
-  cam.rotation.order = 'YXZ'; cam.rotation.set(THREE.MathUtils.degToRad(pitch), 0, 0);
-  cam.updateMatrixWorld(); cam.updateProjectionMatrix();
-  return cam;
 }
 // The pitch the photo was taken at. Rooms are made of level and upright surfaces (floor, walls,
 // ceiling, the tops and sides of furniture): at the right pitch the most surface normals come out
@@ -150,6 +124,7 @@ async function run() {
   const n = rec.cls.length, pct = c => Math.round(rec.cls.filter(x => x === c).length / n * 100) + '%';
   const rows = [
     ['深度估算用时', `${ms.toFixed(0)} ms（${device === 'webgpu' ? 'WebGPU' : 'WASM'}）`],
+    ['模型来源', source],
     ['手机俯仰角', `${pitch}°${pitchAuto ? '（从照片估算）' : '（手动）'}`],
     ['识别出的墙', `${rec.walls.length} 面`],
     ['天花板高度', rec.ceilingY != null ? `${rec.ceilingY.toFixed(2)} m` : '画面里没有'],

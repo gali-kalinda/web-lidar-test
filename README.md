@@ -5,4 +5,4 @@ A technology test for Aroomy's AR: an in-browser depth model (Depth Anything V2 
 - `phone.html`: live camera, distance at the crosshair
 - `photo.html`: one photo, phone tilt estimated from the picture, tap to measure
 
-The model and runtime load from jsDelivr and Hugging Face (or hf-mirror.com).
+The runtime loads from jsDelivr. The model (`models/`, Apache-2.0, see its LICENSE.txt) loads from this repo through jsDelivr, then GitHub Pages, then Hugging Face, whichever opens first: huggingface.co does not open in mainland China.
