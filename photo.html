@@ -83,6 +83,16 @@ async function getModel() {
   status(`模型已就绪（来自 ${source}，${device === 'webgpu' ? 'WebGPU' : 'WASM'}，${((performance.now() - t) / 1000).toFixed(1)} s）`);
   return model;
 }
+function camera(W, H, pitch) {
+  const longFov = +$('fov').value, half = THREE.MathUtils.degToRad(longFov / 2);
+  // the slider is the field of view along the photo's long side; three.js wants the vertical one
+  const vfov = H >= W ? longFov : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(half) * H / W));
+  const cam = new THREE.PerspectiveCamera(vfov, W / H, .05, 30);
+  cam.position.set(0, +$('h').value, 0);
+  cam.rotation.order = 'YXZ'; cam.rotation.set(THREE.MathUtils.degToRad(pitch), 0, 0);
+  cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+  return cam;
+}
 // The pitch the photo was taken at. Rooms are made of level and upright surfaces (floor, walls,
 // ceiling, the tops and sides of furniture): at the right pitch the most surface normals come out
 // straight up or straight sideways; a wrong pitch tilts them all.
